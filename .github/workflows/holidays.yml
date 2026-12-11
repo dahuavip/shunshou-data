@@ -1,0 +1,53 @@
+name: 节假日数据
+
+# 国务院办公厅每年 10-12 月发次年通知（2024 是 11.12，2025 是 11.04，2026 是 11.05），
+# 发文窗口内每天两次，其余时间每周兜一次，防临时调整。
+on:
+  schedule:
+    - cron: '17 1,13 * 11,12 *'   # 11-12 月：北京 09:17 / 21:17
+    - cron: '17 3 * * 1'          # 其余：每周一 北京 11:17
+  workflow_dispatch:
+    inputs:
+      years:
+        description: '年份，逗号分隔（如 2026,2027）；留空 = 当年 + 次年'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: holidays
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 解析失败（页面改版 / 「共N天」与区间不符）时这步非零退出，job 红掉并发邮件，
+      # 坏数据不会提交上去 —— 宁可停更，也不给用户错日期。
+      - name: 抓国务院原文并解析
+        run: python gov_holidays.py --year "${{ inputs.years }}" --out .
+
+      # 对账只作观测，第三方仓库挂了不该拖累自己
+      - name: 与 holiday-cn 逐日对账
+        continue-on-error: true
+        run: python gov_holidays.py --year "${{ inputs.years }}" --check
+
+      - name: 有变化才提交
+        run: |
+          git config user.name  'shunshou-holidays'
+          git config user.email 'actions@users.noreply.github.com'
+          git add '*.json'
+          if git diff --cached --quiet; then
+            echo "数据无变化"
+          else
+            git commit -m "节假日数据 $(date -u +%Y-%m-%d)"
+            git push
+          fi
